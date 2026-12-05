@@ -20,7 +20,7 @@ JavaScript and whitespace transforms remain available as an explicit opt-in.
 > `strip_aggressive on;` to restore the historical byte-level behavior. See
 > `## Directives` below and `CHANGES`.
 
-**See also:** [nginx-strip-filter-module: CSS and JavaScript Minification](https://deb.myguard.nl/nginx-strip-filter-module-css-javascript-minification/) — full write-up, benchmarks and config examples on deb.myguard.nl.
+**See also:** [nginx-strip-filter-module: CSS and JavaScript Minification](https://deb.myguard.nl/articles/nginx-strip-filter-module/) — full write-up, benchmarks and config examples on deb.myguard.nl.
 
 ## Features
 

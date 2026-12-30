@@ -1,4 +1,4 @@
-# sync-sha: b59998383e2685a0f6d85964660421dfd6387f791afcd804de8b7516ba4da8ca
+# sync-sha: dc9c1356e1ab16de87c15ccc84ea379b2d097a168e4b5b9f172b3278579051df
 name: Bump versions
 
 # Weekly: check nginx.org for a newer mainline release than what's pinned,
@@ -14,14 +14,8 @@ name: Bump versions
 #
 # BUMP_PR_TOKEN authenticates gh for both the signed GraphQL commit and the PR.
 #
-# Action pins (keep in sync with build-test.yml):
-# actions/checkout@v5.1.0 -> fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-#
-# NOT a PR-lane member: schedule + workflow_dispatch only, never called from
-# ci.yml. It runs unattended against master (not a PR head), needs write
-# credentials no PR run should carry, and touches nothing ci.yml's callers
-# depend on -- adding it to the orchestrator would gate every PR on a job
-# that has no PR-shaped input to check.
+# Never called from ci.yml: it needs write credentials that no pull request run
+# should carry.
 
 on:
   schedule:

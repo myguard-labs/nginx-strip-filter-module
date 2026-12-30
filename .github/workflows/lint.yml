@@ -1,0 +1,47 @@
+# sync-sha: faa8ac1d05780e56f9a34052884a0ccd7702df95a8dae02cecc100dd2c3c0a11
+name: Lint
+
+# Everything in ci/linter/run-all.sh that does not analyse C, and the tests of the
+# CI tooling. Always runs on a pull request; a hosted runner, no nginx build.
+
+on:
+  workflow_call: {}
+
+concurrency:
+  group: lint-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Linters
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # security-scanners.yml has the other checks. test-run-all.sh fails when a
+      # check is in neither list.
+      LINT_ONLY: shellcheck actionlint ci-ports docs-drift sync-stamp flush-bound ruff
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the merge commit and its base
+
+      # Two commits, because a clean checkout has no difference with itself.
+      - name: No conflict markers or whitespace errors
+        if: github.event_name == 'pull_request'
+        run: git diff --check HEAD^1 HEAD -- . ':!ci/fuzz/corpus_*' ':!ci/t'
+
+      - name: Install linters
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          PATH="$HOME/.local/bin:$PATH" ci/linter/install.sh
+
+      - name: Run linters
+        run: ci/linter/run-all.sh
+
+      # The pin bumpers run weekly with write access, and nobody watches them.
+      - name: Test the CI tooling
+        run: bash ci/tests/tools/run.sh

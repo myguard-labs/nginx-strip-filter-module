@@ -8,6 +8,7 @@
 #   ci/tests/unit/run.sh clean      # remove the built binary and objects
 #   COVERAGE=1 ci/tests/unit/run.sh # also instrument, so ci/tools/coverage.sh
 #                                   # can gcov src/ afterwards
+#   SANITIZE=1 ci/tests/unit/run.sh # with ASan, UBSan and leak detection
 #
 # Env:
 #   CC   compiler (default cc). Takes a full driver line, so CC="gcc -m32"
@@ -66,6 +67,10 @@ CFLAGS=(-std=c11 -g -O1 -Wall -Wextra -Wshadow -Wstrict-prototypes -Werror)
 if [ "${COVERAGE:-0}" = 1 ]; then
     CFLAGS+=(--coverage)
     LINK_EXTRA=(--coverage)
+elif [ "${SANITIZE:-0}" = 1 ]; then
+    CFLAGS+=(-fsanitize="address,undefined" -fno-omit-frame-pointer)
+    LINK_EXTRA=(-fsanitize="address,undefined")
+    export ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
 else
     LINK_EXTRA=()
 fi

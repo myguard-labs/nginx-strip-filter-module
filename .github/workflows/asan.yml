@@ -1,34 +1,14 @@
-# sync-sha: d0eac6f9e2fe3cb3ba7a43c5e8f8cea03a019ee04b85f437774cc51367e4896a
+# sync-sha: 02c61a8b28223f069063f9c5c1312affa5510a4b4d68430253375aa1c175cbb6
 name: A/UBSan
 
-# Dedicated ASan+UBSan run on every PR/push -- the Test::Nginx ci/t/ suite run
-# once under a static ASan+UBSan nginx build. This is the same check that used
-# to be the `asan` job inside build-test.yml; it moves to its own workflow so
-# it can be laned/cancelled independently and so build-test.yml stays about
-# the plain debug build, not sanitizers.
-#
-# The asan build is a STATIC --add-module binary (ci-build.sh's `asan` mode
-# switches from --add-dynamic-module to --add-module), so the sanitizer
-# runtime is present on every code path -- there is no separate .so to load.
-#
-# Why this exists alongside the Valgrind job: ASan is fast enough to run the
-# full ci/t/ suite on every PR and catches heap overflow / UAF outside
-# nginx's pool blocks; Valgrind (much slower) still catches uninitialised
-# reads and intra-pool UAF that ASan cannot see. They are complementary, not
-# redundant -- see valgrind.yml.
-#
-# Action pins (keep in sync with build-test.yml / valgrind.yml headers):
-# actions/checkout@v5.1.0 -> fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-# actions/cache@v4.3.0    -> 0057852bfaa89a56745cba8c7296529d2fc39830
+# The test suite against a server with the module and both sanitizers linked in.
+# CI calls this for source changes. Uninitialised reads and leaks are Valgrind's
+# job, in CI Deep.
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  CCACHE_DIR: ${{ github.workspace }}/.ccache
 
 on:
-  # Triggered by ci.yml, which lanes the PR suite so peak runner use stays
-  # bounded. No push/pull_request trigger here on purpose: two entry points
-  # would run this twice per PR and defeat the laning.
   workflow_call: {}
 
 concurrency:
@@ -40,60 +20,53 @@ permissions:
 
 jobs:
   asan:
-    name: ASan and UBSan (ci/t/ suite)
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","builder02","lxc"]') }}
+    name: ASan and UBSan
+    runs-on: ${{ fromJSON(!github.event.pull_request.head.repo.fork && vars.POOL || '["ubuntu-latest"]') }}
     timeout-minutes: 30
     env:
-      # This job's OWN 64-wide port band. build-test.yml, asan.yml and
-      # valgrind.yml pin the same self-hosted runner and have disjoint
-      # concurrency groups, so nothing serialises them: two runtime suites can
-      # start at the same instant, and a shared default port makes the later
-      # one's listener collide with the earlier one's server.
       TEST_BASE_PORT: '19264'
     steps:
-      - name: Checkout module
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
 
-      - name: Load pinned versions
+      - name: Load version pins
         run: bash .github/scripts/load-versions.sh
 
-      - name: Install build dependencies
+      - name: Install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential curl libpcre2-dev zlib1g-dev cpanminus \
-            libio-socket-ssl-perl ccache
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y \
+            build-essential curl libpcre2-dev zlib1g-dev cpanminus libio-socket-ssl-perl
           sudo cpanm --notest --quiet Test::Nginx
 
-      # Hybrid: self-hosted disk persists naturally; actions/cache backs the
-      # fork path. No restore-keys prefix (never partial-match a build tree).
-      - name: Cache ccache (asan)
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - name: Restore build caches
+        uses: ./.github/actions/build-cache # zizmor: ignore[self-repository] -- actionlint rejects $/
         with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-asan-${{ hashFiles('src/**', 'ci/tools/ci-build.sh') }}
+          mode: asan
+          version: ${{ env.NGINX_VERSION }}
 
+      # Static: a .so in a plain server gets no sanitizer runtime.
       - name: Build with sanitizers
         run: bash ci/tools/ci-build.sh nginx "$NGINX_VERSION" asan
 
-      - name: ccache stats
-        if: always()
-        run: ccache -s
+      # Tests also pass on a binary without sanitizers.
+      - name: The sanitizers are linked in
+        run: |
+          symbols="$(nm -C ".build/nginx-${NGINX_VERSION}/objs/nginx")"
+          grep -qE '__asan_(init|report)' <<<"$symbols"
+          grep -q '__ubsan' <<<"$symbols"
 
-      # Runs BEFORE the first step that binds the band -- `prove` below. Fails
-      # if the band reaches the kernel ephemeral range or is already occupied
-      # by a leftover server, either of which would otherwise surface inside
-      # the suite as a bind error or a timeout with no cause attached.
-      - name: Verify this job's port band is free
+      - name: The ports are free
         run: bash ci/tools/max-port.sh "$TEST_BASE_PORT"
 
-      - name: Run Test::Nginx suite under ASan and UBSan
+      - name: Test::Nginx
         env:
+          # nginx leaves its cycle pool at exit; leaks are Valgrind's job.
           ASAN_OPTIONS: detect_leaks=0:halt_on_error=1:abort_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-          TEST_NGINX_SERVROOT: ${{ github.workspace }}/ci/t/servroot
           TEST_NGINX_BINARY: ${{ github.workspace }}/.build/nginx-${{ env.NGINX_VERSION }}/objs/nginx
           TEST_NGINX_PORT: ${{ env.TEST_BASE_PORT }}
+          TEST_NGINX_SERVROOT: ${{ github.workspace }}/ci/t/servroot
+          TEST_NGINX_TIMEOUT: "30"
         run: prove -v ci/t/

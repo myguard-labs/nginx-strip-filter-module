@@ -1,27 +1,15 @@
-# sync-sha: f51960452e7843d448603696402db73098f0c009d71a92e9e0e2c98370d7b98b
+# sync-sha: 24ebcd0d8b387152020805b2ed689880d112bea51777b5baff5463fbdcea7d0b
 name: Windows build
 
+# The module in nginx for Windows: static with MSVC, dynamic with MinGW-w64. Only
+# in CI Deep. Before a merge that touches `config` or the Windows adapter:
+#   gh workflow run ci-deep.yml --ref BRANCH -f part=windows
+
 on:
-  pull_request:
-    branches: [master]
-    paths:
-      - 'src/**'
-      - 'config'
-      - '.gitattributes'
-      - '.github/versions.env'
-      - '.github/workflows/windows-build.yml'
-  push:
-    branches: [master]
-    paths:
-      - 'src/**'
-      - 'config'
-      - '.gitattributes'
-      - '.github/versions.env'
-      - '.github/workflows/windows-build.yml'
-  workflow_dispatch: {}
+  workflow_call: {}
 
 concurrency:
-  group: windows-build-${{ github.ref }}
+  group: windows-build-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -100,79 +88,7 @@ jobs:
       - name: Verify registration, directives, and runtime
         shell: pwsh
         working-directory: nginx-${{ env.NGINX_VERSION }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if (-not (Test-Path objs\nginx.exe)) { throw 'nginx.exe missing' }
-          if (-not (Test-Path objs\addon\src\ngx_http_strip_filter_module.obj)) {
-            throw 'module object missing'
-          }
-          if (-not (Test-Path objs\addon\src\strip_core_nginx_win32.obj)) {
-            throw 'core object missing'
-          }
-          if ((Get-Content objs\ngx_modules.c -Raw) -notmatch
-              'ngx_http_strip_filter_module') {
-            throw 'module absent from static module table'
-          }
-          New-Item -ItemType Directory -Force `
-            -Path conf, logs, temp, html\raw, html\min | Out-Null
-          $fixture = '<html><!--drop--><button disabled="disabled">x</button></html>'
-          $fixture | Set-Content -Encoding ascii html\raw\item.html
-          $fixture | Set-Content -Encoding ascii html\min\item.html
-          function Write-Conf([string]$directive) {
-            @('events { worker_connections 64; }', 'http {', ' server {',
-              "  listen 127.0.0.1:$env:TEST_BASE_PORT;", '  location / {',
-              '   root html;', '   default_type application/json;',
-              "   $directive", '  }', ' }', '}') |
-              Set-Content -Encoding ascii conf/nginx.conf
-          }
-          function Test-Config {
-            $old = $ErrorActionPreference
-            $ErrorActionPreference = 'Continue'
-            try {
-              & .\objs\nginx.exe -p . -c conf/nginx.conf -t 2>&1 |
-                Out-String | Write-Host
-              return $LASTEXITCODE
-            } finally { $ErrorActionPreference = $old }
-          }
-          Write-Conf 'strip_json on;'
-          if ((Test-Config) -ne 0) { throw 'valid strip_json directive rejected' }
-          Write-Conf 'strip_NOT_A_DIRECTIVE on;'
-          if ((Test-Config) -eq 0) { throw 'bogus directive accepted' }
-          @('events { worker_connections 64; }', 'http {', ' server {',
-            "  listen 127.0.0.1:$env:TEST_BASE_PORT;",
-            '  location /raw/ { root html; }',
-            '  location /min/ { root html; strip on; }',
-            ' }', '}') | Set-Content -Encoding ascii conf/nginx.conf
-          $nginx = Start-Process -FilePath .\objs\nginx.exe `
-            -ArgumentList '-p', '.', '-c', 'conf/nginx.conf' -PassThru
-          try {
-            $client = [System.Net.Http.HttpClient]::new()
-            $raw = $null
-            foreach ($attempt in 1..30) {
-              try {
-                $response = $client.GetAsync(
-                  "http://127.0.0.1:$env:TEST_BASE_PORT/raw/item.html").Result
-                if ([int]$response.StatusCode -eq 200) {
-                  $raw = $response.Content.ReadAsStringAsync().Result
-                  break
-                }
-              } catch {}
-              Start-Sleep -Milliseconds 200
-            }
-            if ($null -eq $raw) { throw 'nginx did not become ready' }
-            $min = $client.GetStringAsync(
-              "http://127.0.0.1:$env:TEST_BASE_PORT/min/item.html").Result
-            if ($raw -notmatch '<!--drop-->' -or
-                $min.TrimEnd() -ne '<html><button disabled>x</button></html>') {
-              throw 'conservative HTML transform mismatch'
-            }
-            if ($min.Length -ge $raw.Length) {
-              throw "filtered response was not smaller: raw=$($raw.Length) min=$($min.Length)"
-            }
-          } finally {
-            & .\objs\nginx.exe -p . -c conf/nginx.conf -s stop
-            $nginx.WaitForExit(5000) | Out-Null
-          }
+        run: ../ci/tools/verify-windows-msvc.ps1
       - name: Dump diagnostics on failure
         if: failure()
         shell: pwsh
@@ -240,59 +156,7 @@ jobs:
       - name: Verify module, directives, and runtime
         shell: msys2 {0}
         working-directory: nginx-${{ env.NGINX_VERSION }}
-        run: |
-          set -euo pipefail
-          test -f objs/nginx.exe
-          test -f objs/ngx_http_strip_filter_module.so
-          test -f objs/addon/src/ngx_http_strip_filter_module.o
-          test -f objs/addon/src/strip_core_nginx_win32.o
-          grep -q ngx_http_strip_filter_module \
-            objs/ngx_http_strip_filter_module_modules.c
-          mkdir -p conf logs temp html/raw html/min
-          fixture='<html><!--drop--><button disabled="disabled">x</button></html>'
-          printf '%s' "$fixture" > html/raw/item.html
-          printf '%s' "$fixture" > html/min/item.html
-          write_conf() {
-            printf '%s\n' \
-              'load_module objs/ngx_http_strip_filter_module.so;' \
-              'events { worker_connections 64; }' \
-              "http { server { listen 127.0.0.1:${TEST_BASE_PORT}; location / {" \
-              'root html; default_type application/json;' \
-              "$1" \
-              '} } }' > conf/nginx.conf
-          }
-          write_conf 'strip_json on;'
-          ./objs/nginx.exe -p . -c conf/nginx.conf -t
-          write_conf 'strip_NOT_A_DIRECTIVE on;'
-          if ./objs/nginx.exe -p . -c conf/nginx.conf -t 2>&1; then
-            echo 'negative control passed: bogus directive accepted'
-            exit 1
-          fi
-          printf '%s\n' \
-            'load_module objs/ngx_http_strip_filter_module.so;' \
-            'events { worker_connections 64; }' \
-            "http { server { listen 127.0.0.1:${TEST_BASE_PORT};" \
-            'location /raw/ { root html; }' \
-            'location /min/ { root html; strip on; }' \
-            '} }' > conf/nginx.conf
-          ./objs/nginx.exe -p . -c conf/nginx.conf &
-          nginx_pid=$!
-          trap './objs/nginx.exe -p . -c conf/nginx.conf -s stop || true; wait "$nginx_pid" || true' EXIT
-          for attempt in $(seq 1 30); do
-            raw=$(curl.exe -fsS "http://127.0.0.1:${TEST_BASE_PORT}/raw/item.html" 2>/dev/null || true)
-            printf '%s' "$raw" | grep -q '<!--drop-->' && break
-            sleep 0.2
-          done
-          min=$(curl.exe -fsS "http://127.0.0.1:${TEST_BASE_PORT}/min/item.html")
-          printf '%s' "$raw" | grep -q '<!--drop-->'
-          [ "$min" = '<html><button disabled>x</button></html>' ] || {
-            echo "conservative HTML transform mismatch: $min"
-            exit 1
-          }
-          [ "${#min}" -lt "${#raw}" ] || {
-            echo "filtered response was not smaller: raw=${#raw} min=${#min}"
-            exit 1
-          }
+        run: bash ../ci/tools/verify-windows-mingw.sh
       - name: Dump diagnostics on failure
         if: failure()
         shell: msys2 {0}

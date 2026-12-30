@@ -62,7 +62,8 @@ if [ -f "$HOLD_FILE" ]; then
     # fills the variables; without it that entry would silently be bumped.
     while read -r held_repo held_reason || [ -n "${held_repo:-}" ]; do
         case "$held_repo" in "" | "#"*) continue ;; esac
-        HELD[$held_repo]="${held_reason:-no reason given}"
+        # GitHub ignores case in owner/repo, so the lookup has to as well.
+        HELD[${held_repo,,}]="${held_reason:-no reason given}"
     done < "$HOLD_FILE"
 fi
 
@@ -102,8 +103,8 @@ for pin in "${PINS[@]}"; do
         continue
     fi
 
-    if [ -n "${HELD[$repo]:-}" ]; then
-        NOTES+=("held $path at ${sha:0:12} ($tag): ${HELD[$repo]}")
+    if [ -n "${HELD[${repo,,}]:-}" ]; then
+        NOTES+=("held $path at ${sha:0:12} ($tag): ${HELD[${repo,,}]}")
         continue
     fi
 
@@ -113,15 +114,24 @@ for pin in "${PINS[@]}"; do
         # Releases, newest first. --exclude-pre-releases keeps an -rc out of a
         # production pin. A release whose tag is not vN.* is not on this line.
         newest_in_major=""
-        newest_any=""
+        # "Newest first" is by date, and a backport to an old line is often the
+        # latest release there is, so a higher major is found by number.
+        newest_major=""
+        top="$major"
         while read -r t; do
-            [ -n "$t" ] || continue
-            [ -n "$newest_any" ] || newest_any="$t"
-            if printf '%s' "$t" | grep -qE "^v?${major}(\.|$)"; then
-                newest_in_major="$t"
-                break
+            # Numbers only: the tag goes into a perl expression below, and `sort -V`
+            # puts a -rc after its release.
+            [[ "$t" =~ ^v?([0-9]+)(\.[0-9]+)*$ ]] || continue
+            if [ "$((10#${BASH_REMATCH[1]}))" -gt "$((10#$top))" ]; then
+                top="${BASH_REMATCH[1]}"
+                newest_major="$t"
+            elif [ "${BASH_REMATCH[1]}" = "$major" ]; then
+                # By number here too: a backport to v4.2 must not replace v4.3.
+                : "${newest_in_major:=$t}"
+                newest_in_major="$(printf '%s %s\n' "${newest_in_major#v}" "$newest_in_major" "${t#v}" "$t" |
+                    sort -V | tail -n 1 | cut -d' ' -f2)"
             fi
-        done < <(gh release list --repo "$repo" --limit 40 \
+        done < <(gh release list --repo "$repo" --limit 200 \
                     --exclude-pre-releases --json tagName -q '.[].tagName' 2>/dev/null || true)
 
         if [ -z "$newest_in_major" ]; then
@@ -134,13 +144,15 @@ for pin in "${PINS[@]}"; do
         # Resolve the tag to a COMMIT sha. A tag object's own sha is not the
         # commit; ^{} dereferences an annotated tag, which most actions use.
         # Getting this wrong pins a sha the runner cannot check out.
-        new_sha="$(gh api "repos/$repo/git/ref/tags/$newest_in_major" \
-                     -q '.object.sha' 2>/dev/null || true)"
-        obj_type="$(gh api "repos/$repo/git/ref/tags/$newest_in_major" \
-                     -q '.object.type' 2>/dev/null || true)"
-        if [ "$obj_type" = "tag" ]; then
-            new_sha="$(gh api "repos/$repo/git/tags/$new_sha" -q '.object.sha' 2>/dev/null || true)"
+        # Sha and type come from one answer, so a tag cannot pass for a commit.
+        object="$(gh api "repos/$repo/git/ref/tags/$newest_in_major" \
+                    -q '.object | .type + " " + .sha' 2>/dev/null || true)"
+        if [ "${object%% *}" = tag ]; then
+            object="$(gh api "repos/$repo/git/tags/${object#* }" \
+                        -q '.object | .type + " " + .sha' 2>/dev/null || true)"
         fi
+        new_sha=
+        [ "${object%% *}" != commit ] || new_sha="${object#* }"
         if ! printf '%s' "$new_sha" | grep -qE '^[0-9a-f]{40}$'; then
             NOTES+=("FAILED $repo: could not resolve $newest_in_major to a commit sha")
             FAILED=1
@@ -151,9 +163,8 @@ for pin in "${PINS[@]}"; do
         RESOLVED_SHA[$key]="$new_sha"
         RESOLVED_TAG[$key]="$newest_in_major"
 
-        if [ -n "$newest_any" ] \
-           && ! printf '%s' "$newest_any" | grep -qE "^v?${major}(\.|$)"; then
-            NOTES+=("$repo: newer MAJOR available ($newest_any) -- bump by hand, it may break")
+        if [ -n "$newest_major" ]; then
+            NOTES+=("$repo: newer MAJOR available ($newest_major) -- bump by hand, it may break")
         fi
     fi
 
@@ -167,11 +178,17 @@ for pin in "${PINS[@]}"; do
     [ "$DRY_RUN" = 1 ] && continue
 
     # Rewrite sha AND comment as one unit. Anchored on the exact old sha so a
-    # second action pinned to a different sha in the same file is untouched.
-    # `--` before the paths: a filename could otherwise be read as an option.
+    # second action pinned to a different sha in the same file is untouched, and on
+    # the whole tag, so "# v5" leaves a "# v5.1" line for its own turn.
+    # The pin was read from these files a moment ago, so no match is as wrong as
+    # a read error: both would announce a bump that was never written.
+    if ! files="$(grep -rlF -- "$path@$sha" .github/)"; then
+        echo "FATAL: cannot find $path@$sha to rewrite" >&2
+        exit 1
+    fi
     while IFS= read -r f; do
-        perl -pi -e "s{\Q$path\E\@\Q$sha\E # \Q$tag\E}{$path\@$new_sha # $new_tag}g" "$f"
-    done < <(grep -rlF "$path@$sha" .github/ -- 2>/dev/null || grep -rlF "$path@$sha" .github/)
+        perl -pi -e "s{\Q$path\E\@\Q$sha\E # \Q$tag\E(?!\S)}{$path\@$new_sha # $new_tag}g" "$f"
+    done <<<"$files"
 done
 
 # The header comments in several workflows repeat the pin as documentation
@@ -193,9 +210,18 @@ if [ "$DRY_RUN" = 0 ] && [ "$CHANGED" = 1 ]; then
         # the `uses:` line (anchored on the sha) while the comment stays frozen
         # at the previous week's tag and sha. Verified by running two bumps
         # against a copy -- second pass selected zero files.
+        #
+        # Most actions have no such comment: grep's exit 1 is normal, 2 is not.
+        scan_rc=0
+        files="$(grep -rlE "# ${repo}(/[A-Za-z0-9._-]+)?@v?${key_major}(\.[0-9A-Za-z._-]+)? +-> +[0-9a-f]{40}" .github/)" || scan_rc=$?
+        if [ "$scan_rc" -gt 1 ]; then
+            echo "FATAL: scanning .github/ for $repo comments failed (rc=$scan_rc)" >&2
+            exit 1
+        fi
+        [ -n "$files" ] || continue
         while IFS= read -r f; do
             perl -pi -e "s{(# \Q$repo\E(?:/[A-Za-z0-9._-]+)?\@)v?\Q$key_major\E(\.[0-9A-Za-z._-]+)?( +-> +)[0-9a-f]{40}}{\${1}$t\${3}$s}g" "$f"
-        done < <(grep -rlE "# ${repo}(/[A-Za-z0-9._-]+)?@v?${key_major}(\.[0-9A-Za-z._-]+)? +-> +[0-9a-f]{40}" .github/ 2>/dev/null || true)
+        done <<<"$files"
     done
 fi
 

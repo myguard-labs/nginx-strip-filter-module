@@ -11,9 +11,9 @@
 #   2 -- prerequisite missing (e.g., PyYAML not available), preventing verification
 #
 # This checker enforces the guarantee that ci/tools/max-port.sh documents in its
-# header: every job that runs the runtime suite (prove -v ci/t/ and/or
-# ci/tools/test_runtime.py) must declare TEST_BASE_PORT before it starts, so
-# ci/tools/max-port.sh can verify the band is safe. A missing declaration allows
+# header: every job that runs the runtime suite (RUNTIME below) must declare
+# TEST_BASE_PORT before it starts, so ci/tools/max-port.sh can verify the band is
+# safe. A missing declaration allows
 # the job to silently use the default 18880, which can collide with another job
 # on builder02's persistent pool.
 
@@ -21,9 +21,7 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-# Check for PyYAML. It is available in the security-scanners CI environment
-# (installed alongside semgrep), and we prefer it over regex: it correctly
-# parses the full YAML grammar without false positives on comments, strings, etc.
+# PyYAML, not a regex: no false positives on comments and strings.
 if ! command -v python3 >/dev/null 2>&1; then
   echo "lint-ci-ports.sh: python3 not found; cannot verify workflow YAML" >&2
   exit 2
@@ -34,12 +32,8 @@ if ! python3 -c "import yaml" 2>/dev/null; then
   exit 2
 fi
 
-# Scan .github/workflows/*.yml for jobs that run the runtime suite.
-# A job is runtime-bearing if ANY of its steps runs:
-#   - prove -v ci/t/
-#   - ci/tools/test_runtime.py
-# A runtime job MUST declare TEST_BASE_PORT in its env block (or inherit from
-# the workflow-level env, though that is not the pattern here).
+# A job is runtime-bearing if ANY of its steps runs one of RUNTIME. It MUST declare
+# TEST_BASE_PORT in its env block, or assign it through $GITHUB_ENV.
 
 python3 << 'PYEOF'
 import sys
@@ -47,6 +41,9 @@ import re
 import yaml
 import glob
 import os
+
+# Test::Nginx, the runtime suite, and the scripts that start either of them.
+RUNTIME = re.compile(r'\bprove\s|test_runtime\.py|coverage\.sh|valgrind-suite\.sh')
 
 def find_runtime_jobs():
     """Scan all workflow YAMLs for jobs that run the runtime suite."""
@@ -67,13 +64,12 @@ def find_runtime_jobs():
             if not isinstance(job_data, dict):
                 continue
 
-            # Check if any step runs prove or test_runtime
             has_runtime_step = False
             if 'steps' in job_data:
                 for step in job_data.get('steps', []):
                     if isinstance(step, dict):
                         run_cmd = step.get('run', '')
-                        if 'prove' in run_cmd or 'test_runtime' in run_cmd:
+                        if RUNTIME.search(run_cmd):
                             has_runtime_step = True
                             break
 
@@ -84,7 +80,7 @@ def find_runtime_jobs():
                 port_value = env.get('TEST_BASE_PORT', 'NOT SET') if isinstance(env, dict) else 'NOT SET'
 
                 # A job may instead ASSIGN TEST_BASE_PORT at runtime, by writing
-                # it to $GITHUB_ENV (the matrix jobs do this, one band per leg).
+                # it to $GITHUB_ENV.
                 #
                 # Match the ASSIGNMENT, never a mere mention of max-port.sh:
                 # max-port.sh *reads* TEST_BASE_PORT, it does not set it. Keying
@@ -122,8 +118,9 @@ def find_runtime_jobs():
 
 runtime_jobs = find_runtime_jobs()
 
-if len(runtime_jobs) < 5:
-    print(f"lint-ci-ports.sh: selector found {len(runtime_jobs)} runtime jobs, expected >=5", file=sys.stderr)
+# build-test, asan, valgrind and coverage.
+if len(runtime_jobs) < 4:
+    print(f"lint-ci-ports.sh: selector found {len(runtime_jobs)} runtime jobs, expected >=4", file=sys.stderr)
     print(f"lint-ci-ports.sh: scanner may be broken; treating as failure", file=sys.stderr)
     sys.exit(2)
 

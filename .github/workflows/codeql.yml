@@ -1,39 +1,18 @@
-# sync-sha: cad5aa9ddc18b846fb332ca1836176740f2b4cf24f5e3c3443f09b8a883ae879
+# sync-sha: e5e3693472ebb9b35c0c8218f6a246ab8abd174da625a9c909434f141bb8b1a1
 name: CodeQL
 
-# CodeQL on the module TU only.
-#
-# The critical detail is the `module` build mode. For COMPILED languages CodeQL
-# populates its database from whatever the traced build actually compiles -- the
-# `paths` / `paths-ignore` filters are silently IGNORED. Tracing a full nginx
-# build therefore pulls all of upstream nginx into the database and floods the
-# Security tab with alerts against code we neither own nor patch. Scope is
-# instead enforced by the build: ci-build.sh's `module` mode runs
-# `make modules` only, so the nginx core is never compiled and never traced.
-#
-# Runs on ubuntu-latest, not the self-hosted runners: it needs no nginx binary,
-# and the hosted image already ships the CodeQL bundle.
-#
-# Action pins:
-# actions/checkout@v5.1.0      -> fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-# actions/cache@v4.3.0         -> 0057852bfaa89a56745cba8c7296529d2fc39830
-# github/codeql-action@v4.37.7  -> ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd
+# The module's own sources only. For C, CodeQL analyses whatever the traced build
+# compiles and ignores `paths` filters, so the `module` build mode (`make modules`)
+# is what keeps alerts about nginx itself out. Only in CI Deep, on a hosted runner.
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 on:
-  # Triggered by ci.yml, which lanes the PR suite so peak runner use stays
-  # bounded. No push/pull_request trigger here on purpose: two entry points
-  # would run this twice per PR and defeat the laning.
   workflow_call: {}
-  schedule:
-    # Monthly, day 4 @ 04:47 UTC. Staggered away from ci-deep.yml (day 6) so
-    # the two heavy scheduled runs never contend for the same runners.
-    - cron: "47 4 4 * *"
 
 concurrency:
-  group: codeql-${{ github.ref }}
+  group: codeql-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -48,8 +27,7 @@ jobs:
       contents: read
       security-events: write   # required to upload the SARIF results
     steps:
-      - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
 
@@ -58,33 +36,18 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y \
             build-essential curl libpcre2-dev zlib1g-dev
 
       - name: Initialize CodeQL
-        id: init
         uses: github/codeql-action/init@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4.37.7
         with:
           languages: c-cpp
           queries: security-extended
-          # Deliberately no paths/paths-ignore: they do nothing for C/C++ (see
-          # the header comment). The `module` build below is what scopes this.
+          build-mode: manual
 
-      # Keyed on version+sha256, not version alone: re-pinning the sha at an
-      # unchanged version string must invalidate this cache, not keep
-      # serving the old bytes forever.
-      - name: Cache source tarball
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .build/nginx-${{ env.NGINX_VERSION }}.tar.gz
-          key: src-nginx-${{ env.NGINX_VERSION }}-${{ env.NGINX_VERSION_SHA256 }}
-
-      # NO_CACHE=1: CodeQL's tracer only sees a compile that actually invokes
-      # the compiler. ccache serves a hit without running cc, so a warm cache
-      # silently produces a database CodeQL can't populate -- "no source seen
-      # during build" -- while the build itself looks fine. Tracing needs a
-      # real compile every run; ccache and the CodeQL job are incompatible.
+      # NO_CACHE=1: the tracer sees nothing when ccache answers.
       - name: Build traced source (module only)
         run: NO_CACHE=1 bash ci/tools/ci-build.sh nginx "$NGINX_VERSION" module
 
@@ -93,60 +56,6 @@ jobs:
         with:
           category: /language:c-cpp
 
-      - name: Assert non-zero translation-unit count
-        run: |
-          set -eu
-
-          # Locate the traced DB. The init action's own db-location output is
-          # the authority; fall back to searching RUNNER_TEMP only if that
-          # output is unexpectedly empty (defensive, still verified below).
-          DB_DIR="${{ steps.init.outputs.db-location }}"
-          if [ -z "$DB_DIR" ]; then
-            echo "WARNING: init action db-location output was empty; searching RUNNER_TEMP" >&2
-            DB_DIR=$(find "${RUNNER_TEMP}/codeql_databases" -maxdepth 1 -type d -name 'cpp*' | head -n1 || true)
-          fi
-
-          if [ -z "$DB_DIR" ] || [ ! -d "$DB_DIR" ]; then
-            echo "ERROR: could not locate CodeQL database directory (DB_DIR='$DB_DIR')"
-            exit 1
-          fi
-          echo "CodeQL database dir: $DB_DIR"
-          echo "DB dir listing (top level):"
-          find "$DB_DIR" -maxdepth 1 -mindepth 1
-
-          # Confirmed in CI: by the time `analyze` has finalized the database,
-          # raw trap files under trap/cpp are gone, and the source archive is
-          # a zip (src.zip), not a directory (src/). What's actually present
-          # at this point: codeql-database.yml, temp/, diagnostic/, db-cpp/
-          # (the QL dataset), results/, log/, src.zip. src.zip is the source
-          # archive -- one copy of every file CodeQL actually extracted --
-          # and is the ground truth for "how many translation units did this
-          # database really see" without extracting or depending on any
-          # `codeql` subcommand.
-          SRC_ZIP="$DB_DIR/src.zip"
-          echo "Source archive: $SRC_ZIP"
-          if [ ! -f "$SRC_ZIP" ]; then
-            echo "ERROR: source archive does not exist ('$SRC_ZIP')."
-            exit 1
-          fi
-
-          echo "source archive listing (first 20):"
-          unzip -l "$SRC_ZIP" | head -20
-
-          # Count only compiled source files (translation units proper), not
-          # headers -- headers get archived too but are not themselves TUs.
-          TU_COUNT=$(unzip -Z1 "$SRC_ZIP" | grep -Ec '\.(c|cc|cpp|cxx)$' || true)
-
-          echo "CodeQL traced translation units: $TU_COUNT"
-
-          case "$TU_COUNT" in
-            ''|*[!0-9]*)
-              echo "ERROR: translation-unit count is empty or non-numeric ('$TU_COUNT'). Treating as failure."
-              exit 1
-              ;;
-          esac
-
-          if [ "$TU_COUNT" -eq 0 ]; then
-            echo "ERROR: CodeQL traced zero translation units. Build filter may be too narrow."
-            exit 1
-          fi
+      # An empty database gives no alerts, which looks the same as clean code.
+      - name: The database holds the module's sources
+        run: ci/tools/check-codeql-db.sh "$RUNNER_TEMP/codeql_databases/cpp"

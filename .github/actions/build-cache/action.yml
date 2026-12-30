@@ -1,0 +1,45 @@
+# sync-sha: 255aa1835c109986af9f136ab1e9013739decbdadde2433e2842a4eb9f04b349
+name: Build cache
+description: Restore the source tarball and the ccache of one build mode, and install ccache.
+
+inputs:
+  mode:
+    description: "debug, asan, coverage or module: the ci-build.sh argument"
+    required: true
+  flavor:
+    description: nginx or angie
+    default: nginx
+  version:
+    description: The source version
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # versions.env is in the key: a corrected sha256 at an unchanged version must
+    # not keep the old bytes. ci-build.sh verifies the digest of a cached copy too.
+    - name: Source tarball
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: .build/${{ inputs.flavor }}-${{ inputs.version }}.tar.gz
+        key: src-${{ inputs.flavor }}-${{ inputs.version }}-${{ hashFiles('.github/versions.env') }}
+
+    # Only objects, never a build tree: the modes share one tree name with
+    # incompatible flags. ccache keys on content, so an older cache can only miss.
+    # A cache is saved when its key is new, hence the commit in the key.
+    - name: ccache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.cache/ccache
+        key: ccache-${{ inputs.mode }}-${{ inputs.flavor }}-${{ inputs.version }}-${{ github.sha }}
+        restore-keys: |
+          ccache-${{ inputs.mode }}-${{ inputs.flavor }}-${{ inputs.version }}-
+          ccache-${{ inputs.mode }}-${{ inputs.flavor }}-
+
+    - name: Install ccache
+      shell: bash
+      run: |
+        command -v ccache >/dev/null || {
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y ccache
+        }

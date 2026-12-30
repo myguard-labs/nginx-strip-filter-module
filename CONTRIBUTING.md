@@ -27,39 +27,32 @@ this code started by not knowing nginx internals either.
 
 ## How CI works here
 
-Every push and every PR runs four short gates. They exist to catch the
-classes of bugs that C code in a web server cannot afford:
+A pull request runs `ci.yml`: quick checks of what you changed, on nginx mainline.
+The slow checks run monthly in `ci-deep.yml`; a maintainer can start them on your
+branch. The [table in .github/CI.md](.github/CI.md) says what runs where. In short:
 
-- **Build & Test** — builds the module against current nginx (and, where
-  applicable, Angie) and runs the unit tests under **ASan/UBSan**.
-  AddressSanitizer and UndefinedBehaviorSanitizer are compiler
-  instrumentation that make memory bugs (use-after-free, buffer overflows,
-  signed overflow) crash loudly at the exact line instead of corrupting
-  memory silently. If ASan complains, the bug is real — fix it, don't
-  suppress it.
-- **Security scanners** (`security-scanners.yml`) — flawfinder, clang-tidy
-  (`cert-*`, `clang-analyzer-security.*`) and semgrep over the module
-  sources. Static analysis: it reads the code without running it and
-  flags dangerous patterns.
-- **Fuzzing** (`fuzzing.yml`) — a ~120-second libFuzzer regression run over
-  the module's input parsers. Fuzzing feeds a parser millions of mutated
-  inputs and watches for crashes. Short on PRs so feedback stays fast.
-- **Valgrind** (`valgrind.yml`) — a short Memcheck soak. Valgrind executes
-  the code in an emulated CPU and reports every invalid read/write and
-  every leaked byte.
+- **Lint** — the `ci/linter/run-all.sh` checks of scripts and workflows. Run it before
+  you push and this one is green on arrival.
+- **Build & Test** — runs the unit tests (`ci/tests/unit/`, no nginx), builds the
+  module, checks that it loads and refuses a bad config, then runs Test::Nginx
+  (`ci/t/`) and the runtime suite (`ci/tools/test_runtime.py`: chunk seams,
+  concurrency, reload under load).
+- **Security scanners** — static analysis of `src/`: it reads the code without
+  running it and flags dangerous patterns.
+- **A/UBSan** — Test::Nginx on a server built with AddressSanitizer and
+  UndefinedBehaviorSanitizer. They make memory bugs crash loudly at the exact line.
+  If ASan complains, the bug is real — fix it, don't suppress it.
+- **Fuzz replay** — feeds the committed corpus to the six parsers.
 
-The expensive versions of these — hours-long fuzzing per target, full
-Memcheck **and** Helgrind (thread-race detection) soaks — run monthly and
-on manual dispatch in `ci-deep.yml`, not on your PR. Some modules also run
-an extra runtime test suite; check the repo's `.github/workflows/` and the
-badges at the top of the README for the exact set.
+CI Deep adds nginx stable and Angie, an hour of fuzzing per target, Memcheck and
+Helgrind, CodeQL, the two Windows builds and a coverage report.
 
 Your PR merges when **all** checks are green. If a gate fails and you
 believe the gate is wrong, say so in the PR — with evidence, not vibes.
 
 Before pushing a parser or fuzz-harness change, fuzz locally first:
-`ci/fuzz/build.sh` compiles every `ci/fuzz/fuzz_*.c` with `-Werror`, so a stale
-harness signature fails right there instead of in CI.
+`ci/fuzz/build.sh` compiles the six targets, and `ci/fuzz/run.sh 60` replays the
+corpus and fuzzes each of them for a minute.
 
 ## Local checks before you push
 
@@ -85,10 +78,10 @@ ruff at the same thresholds CI gates on. It needs `pre-commit >= 4.6.1` on
 that binary is missing. Bypass in an emergency with `git commit --no-verify`
 — CI still gates the PR either way.
 
-Separately, `ci/linter/run-all.sh` covers overlapping but not identical
-ground (adds shellcheck, actionlint, `lint-ci-ports.sh`, `lint-docs-drift.sh`;
-runs over the whole tree, not just staged files) and is not wired into the
-hook. Install its tools with `ci/linter/install.sh`. Full detail on both
+Separately, `ci/linter/run-all.sh` is what CI runs. It covers overlapping but not
+identical ground (adds shellcheck, actionlint, `lint-ci-ports.sh`,
+`lint-docs-drift.sh`; runs over the whole tree, not just staged files) and is not
+wired into the hook. Install its tools with `ci/linter/install.sh`. Full detail on both
 gates: [ci/linter/README.md](ci/linter/README.md).
 
 ## Coding conventions

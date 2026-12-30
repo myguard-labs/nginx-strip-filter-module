@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Regression test for ci/tools/bump-versions.sh: a bump that rewrites a stamped
-# .github/ file must leave every `# sync-sha:` stamp current, because the PR
-# lane's Validation job runs `sync-stamp.sh --check` on the bump PR. Network
+# .github/ file must leave every `# sync-sha:` stamp current, because
+# lint.yml runs `sync-stamp.sh --check` on the bump PR. Network
 # work is replaced by stubs: compute-versions.sh is a no-op and bump-actions.sh
 # rewrites one pin the way the real script does.
 set -euo pipefail

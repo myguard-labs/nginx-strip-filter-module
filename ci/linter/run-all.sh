@@ -100,11 +100,11 @@ check_clang-tidy() {
 # (.githooks/pre-commit).
 check_shellcheck() {
   local files
-  mapfile -t files < <(
+  mapfile -d '' files < <(
     {
-      git ls-files '*.sh' '*.bash'
-      git grep -lI -E '^#!.*\b(ba)?sh\b' -- ':!*.sh' ':!*.bash'
-    } | sort -u
+      git ls-files -z '*.sh' '*.bash'
+      git grep -zlI -E '^#!.*\b(ba)?sh\b' -- ':!*.sh' ':!*.bash'
+    } | sort -zu
   )
   [ "${#files[@]}" -gt 0 ] || { echo "run-all.sh: no shell scripts found" >&2; exit 2; }
   shellcheck "${files[@]}"
@@ -126,7 +126,7 @@ check_flush-bound() { python3 ci/tools/check-flush-bound.py; }
 
 check_ruff() {
   local files
-  mapfile -t files < <(git ls-files '*.py')
+  mapfile -d '' files < <(git ls-files -z '*.py')
   [ "${#files[@]}" -gt 0 ] || { echo "run-all.sh: no Python files found" >&2; exit 2; }
   ruff check "${files[@]}"
 }

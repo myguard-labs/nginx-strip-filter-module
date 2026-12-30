@@ -46,10 +46,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     flags = (data[size - 1] & 1) ? STRIP_F_AGGRESSIVE : 0;
     size--;
 
-    /* grow output buffer lazily */
-    if (size > g_out_cap) {
+    /* Grow the output buffer lazily, and never pass NULL: when a one-byte input
+     * comes first, size is 0 here and memcpy(NULL, ..., 0) is undefined. */
+    if (g_out == NULL || size > g_out_cap) {
         free(g_out);
-        g_out = malloc(size);
+        g_out = malloc(size ? size : 1);
         if (!g_out) {
             return 0;
         }

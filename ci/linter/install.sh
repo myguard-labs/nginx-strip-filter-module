@@ -1,77 +1,71 @@
 #!/usr/bin/env bash
-# install.sh -- single installer for every linter run-all.sh drives.
+# Copyright (C) 2026 Thijs Eilander
+# SPDX-License-Identifier: BSD-2-Clause
 #
-# ONE installer, ONE entry point (run-all.sh) is the card's actual requirement
-# (card 32, "Port the linter and installer"). This repo never grew a
-# ci/linter/ tree of its own and the referenced skeleton has none either --
-# there is nothing to import. This wraps the linters the repo's OWN CI
-# workflows already gate on (.github/workflows/security-scanners.yml,
-# build-test.yml), so local and CI stay the same tools at the same versions.
+# ci/linter/install.sh -- install the tools that ci/linter/run-all.sh needs.
 #
-# Installs via apt (system tools) and pipx (semgrep, isolated the same way
-# security-scanners.yml does it -- PEP 668 blocks a bare pip3 install into
-# the system Python). Never touches global shell profiles; never curl|sh.
+#   ci/linter/install.sh                        every tool
+#   LINT_ONLY="ruff shellcheck" .../install.sh  only the tools of these checks
 #
-# Idempotent: safe to re-run. Exits 0 on success, non-zero if apt/pipx fail.
+# apt for the distribution packages, pipx for the pinned Python tools, a pinned
+# and verified binary for actionlint. The last two go to ~/.local/bin: put that on
+# PATH first. Installs only what is missing. Exit: 0 done, else a step failed.
 set -euo pipefail
 
+cd "$(git rev-parse --show-toplevel)"
 # Repository-owned KEY=value pin file.
 # shellcheck disable=SC1091
 source .github/versions.env
 
-need_apt=()
-command -v flawfinder >/dev/null 2>&1 || need_apt+=(flawfinder)
-command -v clang-tidy >/dev/null 2>&1 || need_apt+=(clang-tidy)
-command -v shellcheck >/dev/null 2>&1 || need_apt+=(shellcheck)
-command -v cppcheck >/dev/null 2>&1 || need_apt+=(cppcheck)
+RUFF_VERSION=0.16.1
+ACTIONLINT_VERSION=1.7.7
 
+wanted() {
+  local names
+  read -rd '' -a names <<<"${LINT_ONLY:-$1}" || true # split as run-all.sh does
+  case " ${names[*]} " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+missing() { wanted "$1" && ! command -v "$1" >/dev/null 2>&1; }
+
+need_apt=()
+for tool in flawfinder clang-tidy shellcheck cppcheck; do
+  if missing "$tool"; then need_apt+=("$tool"); fi
+done
 if [ "${#need_apt[@]}" -gt 0 ]; then
   echo "install.sh: installing via apt: ${need_apt[*]}" >&2
-  sudo apt-get update
-  sudo apt-get install -y "${need_apt[@]}"
+  sudo apt-get -o DPkg::Lock::Timeout=120 update
+  sudo apt-get -o DPkg::Lock::Timeout=120 install -y "${need_apt[@]}"
 fi
 
-installed_semgrep="$(semgrep --version 2>/dev/null | head -1 || true)"
-if [ "$installed_semgrep" != "$SEMGREP_VERSION" ]; then
-  echo "install.sh: installing semgrep==$SEMGREP_VERSION via pipx" >&2
+# PEP 668 refuses a bare pip install into the system Python.
+pip_tool() {
+  echo "install.sh: installing $1" >&2
   if command -v pipx >/dev/null 2>&1; then
-    pipx install --quiet --force "semgrep==$SEMGREP_VERSION"
+    pipx install --quiet --force "$1"
   else
-    pip3 install --quiet --user --break-system-packages --upgrade \
-      "semgrep==$SEMGREP_VERSION"
+    pip3 install --quiet --user --break-system-packages --upgrade "$1"
   fi
+}
+# A kept runner may still have the version from before a bump.
+if wanted semgrep && [ "$(semgrep --version 2>/dev/null | head -1 || true)" != "$SEMGREP_VERSION" ]; then
+  pip_tool "semgrep==$SEMGREP_VERSION"
+fi
+if wanted ruff && [ "$(ruff --version 2>/dev/null || true)" != "ruff $RUFF_VERSION" ]; then
+  pip_tool "ruff==$RUFF_VERSION"
 fi
 
-# ruff lints ci/tools/*.py and is pinned for reproducibility.
-if ! command -v ruff >/dev/null 2>&1; then
-  echo "install.sh: installing ruff via pipx" >&2
-  if command -v pipx >/dev/null 2>&1; then
-    pipx install --quiet "ruff==0.16.1"
-  else
-    pip3 install --quiet --user --break-system-packages "ruff==0.16.1"
-  fi
-fi
-
-# actionlint has no apt package; same version-pinned, checksum-verified
-# fetch build-test.yml's "Lint workflows" step uses, so local and CI run the
-# identical binary.
-if ! command -v actionlint >/dev/null 2>&1; then
-  echo "install.sh: installing actionlint" >&2
-  version=1.7.7
-  base="https://github.com/rhysd/actionlint/releases/download/v${version}"
-  tarball="actionlint_${version}_linux_amd64.tar.gz"
+if missing actionlint; then
+  echo "install.sh: installing actionlint $ACTIONLINT_VERSION" >&2
+  base="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}"
+  tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
-  curl -fsSL -o "$tmp/actionlint.tgz" "${base}/${tarball}"
-  curl -fsSL -o "$tmp/actionlint.checksums" "${base}/actionlint_${version}_checksums.txt"
-  ( cd "$tmp" && grep " ${tarball}\$" actionlint.checksums \
-      | sed 's#'"${tarball}"'#actionlint.tgz#' | sha256sum -c - )
-  tar -xzf "$tmp/actionlint.tgz" -C "$tmp" actionlint
-  # -D creates ~/.local/bin when it is absent. A hosted runner image that has
-  # never had a --user pip/pipx install has no such dir, and plain `install`
-  # fails with "No such file or directory" instead of creating it.
+  trap 'rm -rf "${tmp:?}"' EXIT
+  curl -fsSL --retry 3 -o "$tmp/$tarball" "${base}/${tarball}"
+  curl -fsSL --retry 3 -o "$tmp/checksums" "${base}/actionlint_${ACTIONLINT_VERSION}_checksums.txt"
+  ( cd "$tmp" && grep " ${tarball}\$" checksums | sha256sum -c - )
+  tar -xzf "$tmp/$tarball" -C "$tmp" actionlint
+  # -D: a fresh runner image has no ~/.local/bin.
   install -D -m 0755 "$tmp/actionlint" "${HOME}/.local/bin/actionlint"
-  echo "install.sh: installed actionlint to ${HOME}/.local/bin -- ensure that dir is on PATH" >&2
 fi
 
 echo "install.sh: done"

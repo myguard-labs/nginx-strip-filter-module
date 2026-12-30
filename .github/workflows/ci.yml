@@ -1,62 +1,15 @@
-# sync-sha: fa186a076c421e7c013228bbeb5b81cc265c2813e8f1551401d97491288826b2
+# sync-sha: 4f38c18becb44c14921f7cae83bcd0d2409e76e9ee2d41a624e05dbf318db3ac
 name: CI
 
-# Single entry point for the PR suite.
+# The only workflow that a pull request starts: quick checks of what the change
+# touches, on nginx mainline. The other servers, Valgrind, Windows, CodeQL, timed
+# fuzzing and coverage run in CI Deep (monthly and by hand).
 #
-# The checks below each carried their own push/pull_request trigger, so a
-# PR asked for all of them at once. This orchestrator calls them instead, which
-# is what makes lane arrangement possible at all: a caller can order its members
-# with `needs:`, independent workflows cannot be ordered by anything.
+# `code` is false for a documentation change, `source` also for a change that
+# cannot affect the module or its tests (ci/tools/ci-changes.sh). `gate` is the one
+# check to require in branch protection: it is red when a selected job did not pass.
 #
-# All members (asan.yml, fuzzing.yml, security-scanners.yml, codeql.yml,
-# build-test.yml) are workflow_call:-only; they run exactly once per PR, via
-# this orchestrator, with no independent pull_request: trigger.
-#
-# VALGRIND IS NOT A MEMBER, as of 2026-08-05. valgrind.yml was Lane A and the
-# budget-setter at 769s measured; it dominated the whole PR suite (13-15 min
-# typical, 24 min worst) for a job whose findings are weekly-cadence
-# information, not per-commit information. It now runs on its own weekly cron
-# plus workflow_dispatch, UNCHANGED in depth -- same suite, suppressions,
-# error-exitcode and leak kinds. This is a deliberate divergence from the
-# nginx-skeleton-module reference, which lanes valgrind per-PR; do not restore
-# it here as accidental drift. Rationale and per-PR memory-safety coverage that
-# remains (asan.yml) are in valgrind.yml's header and CI_PERFORMANCE.md.
-#
-# LANED. Self-hosted slot ceiling is 4 (builder02-runner-01..04, org-registered).
-# Budget = longest lane = Lane B at ~313s (measured run 31008062208,
-# 2026-08-05). Reproduce with:
-#   gh api repos/myguard-labs/nginx-strip-filter-module/actions/runs/31008062208/jobs \
-#     --jq '.jobs[] | "\(.name)\t\(.started_at)\t\(.completed_at)"'
-# See also CI_PERFORMANCE.md. Lane map:
-#
-#   Lane B -- build-test (unchained, fans out to 3 concurrent self-hosted jobs:
-#     Validation 24s, Build 30s, unit-core 16s; then Test::Nginx 45s needs:
-#     build) -> fuzzing (needs: build-test, 149s) -> asan (needs: fuzzing, 65s).
-#     Lane total ~= 313s. This is now the budget-setter.
-#   Lane C -- security-scanners (needs: build-test, 76s + Linter 35s).
-#     Lane total ~= 111s.
-#   Off-lane -- codeql: runs on ubuntu-latest (GitHub-hosted). Not laned, no
-#     needs: -- hosted jobs are not laned.
-#
-# Lane A is retired with valgrind's removal; Lane B and C keep their letters so
-# this map stays diffable against the pre-2026-08-05 shape.
-#
-# Peak self-hosted demand = Lane B's build-test fan-out (3), one below the
-# ceiling. Fullest-lane headroom = 313 - 111 = 202s. The `changes` job below
-# adds a brief 4th self-hosted slot; see its comment.
-#
-# asan.yml IS a PR-lane member, called unconditionally (no path-filter gate).
-# The reference gates it behind a changed-files filter because its 149s
-# sanitizer job is otherwise wasted on docs-only PRs, but that gate is a lane-
-# budget optimization, not a correctness requirement, and this repo has no
-# equivalent changed-files job yet. Unconditional is also strictly no
-# regression: this same Test::Nginx-under-ASan check previously ran
-# unconditionally as build-test.yml's own `asan` job on every PR; moving it to
-# its own workflow must not make it run less often. Add a path filter here in
-# a follow-up once this repo's lanes are actually being measured/built.
-#
-# No push: trigger, by repo policy: CI runs on the PR, and the merge commit is
-# identical to the tested PR head, so re-running it on merge buys nothing.
+# No push trigger: the merge commit is the tree that was tested here.
 
 on:
   pull_request:
@@ -64,11 +17,8 @@ on:
   workflow_dispatch: {}
 
 concurrency:
-  # "orchestrator-", not "ci-": build-test.yml already uses
-  # ci-${{ github.workflow }}-${{ github.ref }}, and a called workflow inherits
-  # the caller's github.workflow/github.ref -- so an identical group string
-  # makes a member cancel its own caller, and the call dies before it starts a
-  # single job. The prefix is what keeps the two apart.
+  # A called workflow has the same github.workflow. Its group needs another
+  # prefix, or it would cancel this run.
   group: orchestrator-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
@@ -77,53 +27,61 @@ permissions:
 
 jobs:
   changes:
-    name: Lane map sanity
-    runs-on: ["self-hosted", "builder02", "lxc"]
+    name: Changes
+    runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: read
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+      source: ${{ steps.changes.outputs.source }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - name: "Assert documented lane map matches needs: graph"
-        run: python3 ci/tools/check-lane-map.py .github/workflows/ci.yml
+          fetch-depth: 2 # the merge commit and its base
+      - id: changes
+        run: ci/tools/ci-changes.sh
+
+  lint:
+    name: Lint
+    uses: ./.github/workflows/lint.yml # zizmor: ignore[self-repository] -- actionlint rejects $/
 
   build-test:
     name: Build&Test
-    permissions:
-      contents: read
-    uses: ./.github/workflows/build-test.yml
-
-  fuzzing:
-    name: Fuzzing
-    needs: build-test
-    if: ${{ !cancelled() }}
-    permissions:
-      contents: read
-    uses: ./.github/workflows/fuzzing.yml
-
-  asan:
-    name: A/UBSan
-    needs: fuzzing
-    if: ${{ !cancelled() }}
-    permissions:
-      contents: read
-    uses: ./.github/workflows/asan.yml
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
+    uses: ./.github/workflows/build-test.yml # zizmor: ignore[self-repository] -- actionlint rejects $/
 
   security-scanners:
     name: Security scanners
-    needs: build-test
-    if: ${{ !cancelled() }}
-    permissions:
-      contents: read
-    uses: ./.github/workflows/security-scanners.yml
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
+    uses: ./.github/workflows/security-scanners.yml # zizmor: ignore[self-repository] -- actionlint rejects $/
 
-  codeql:
-    name: CodeQL
-    permissions:
-      contents: read
-      # Granted per-job, not at workflow level: no other job here needs either.
-      security-events: write  # CodeQL uploads its SARIF to code scanning
-      actions: read  # the CodeQL action reads run metadata to attribute results
-    uses: ./.github/workflows/codeql.yml
+  asan:
+    name: A/UBSan
+    needs: changes
+    if: ${{ needs.changes.outputs.source == 'true' }}
+    uses: ./.github/workflows/asan.yml # zizmor: ignore[self-repository] -- actionlint rejects $/
+
+  fuzz-replay:
+    name: Fuzz replay
+    needs: changes
+    if: ${{ needs.changes.outputs.source == 'true' }}
+    uses: ./.github/workflows/fuzzing.yml # zizmor: ignore[self-repository] -- actionlint rejects $/
+
+  gate:
+    name: gate
+    needs: [changes, lint, build-test, security-scanners, asan, fuzz-replay]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Every selected job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: >-
+          printf '%s' "$NEEDS" | ci/tools/ci-gate.py
+          build-test=code security-scanners=code asan=source fuzz-replay=source

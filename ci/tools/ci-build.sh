@@ -19,10 +19,9 @@ fi
 # instruments objects in place, and a tree also used by another mode would
 # either fail to configure (stale objs/Makefile from a different --with-cc-opt)
 # or worse, silently mix instrumented and non-instrumented objects into one
-# report. Every other mode keeps the existing unsuffixed "$FLAVOR-$VERSION"
-# name -- ci-deep.yml and build-test.yml already key their tarball cache and
-# objs/ lookups off that exact string, and changing it for modes nothing here
-# asked to change would be its own regression.
+# report. Every other mode shares the unsuffixed "$FLAVOR-$VERSION" name, which
+# the workflows and check-module.sh rely on: build one mode per checkout, and do
+# not cache these trees.
 if [ "$MODE" = "coverage" ]; then
     DIR_SUFFIX="-coverage"
 else
@@ -49,9 +48,9 @@ esac
 mkdir -p "$ROOT"
 # .github/versions.env is the single source of truth for tarball sha256s.
 # Every version it pins for this flavor is verified: nginx NGINX_VERSION,
-# NGINX_MAINLINE and NGINX_STABLE (ci-deep builds the latter two), and Angie
-# ANGIE_VERSION. Only a VERSION that versions.env does not pin at all (a
-# deliberate one-off/local build) falls back to an unverified download.
+# NGINX_MAINLINE and NGINX_STABLE, and Angie ANGIE_VERSION. Only a VERSION that
+# versions.env does not pin at all (a deliberate one-off/local build) falls back
+# to an unverified download.
 #
 # The one case that must NOT fall back quietly: a caller running under a
 # workflow (NGINX_VERSION / ANGIE_VERSION env set) whose VERSION matches that

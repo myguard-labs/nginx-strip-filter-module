@@ -6,6 +6,9 @@ objs/
 ci/fuzz/fuzz_strip_*
 ci/fuzz/crash-*
 ci/fuzz/corpus_*-min/
+ci/fuzz/work/
+valgrind-logs/
+scanners.log
 # libFuzzer-generated corpus entries are content-addressed: exactly 40
 # lowercase hex characters (SHA1), no extension. Hand-authored seeds under
 # corpus_*/ always carry an extension (basic.css, nested.json, ...), so this

@@ -1,22 +1,19 @@
-# sync-sha: a36f103a20605b0cd352bffefacb007de96a77c226b6f79390921c0d7e202c97
+# sync-sha: 0945c6cdbf9609b5e2a43d15fc24bdb39e31831b4ed35474202c7734c1ef235f
 name: Fuzzing
 
-# Fast fuzz regression gate on every PR/push — 20s/target on all 6 strip
-# kinds (html/css/js/json/svg/xml). Long fuzz discovery lives in ci-deep.yml
-# (monthly cron + workflow_dispatch).
-#
-# Action pins (keep in sync with build-test.yml header):
-# actions/checkout@v5.1.0        -> fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-# actions/upload-artifact@v5.0.0 -> 330a01c490aca151604b8cf639adc76d48f6c5d4
+# CI calls this for source changes: run the committed corpus once through all six
+# targets. CI Deep also fuzzes every target for an hour (`fuzz_seconds`).
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 on:
-  # Triggered by ci.yml, which lanes the PR suite so peak runner use stays
-  # bounded. No push/pull_request trigger here on purpose: two entry points
-  # would run this twice per PR and defeat the laning.
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      fuzz_seconds:
+        description: 0 only replays; at most 14400 fits in the time limit
+        type: number
+        default: 0
 
 concurrency:
   group: fuzzing-${{ github.workflow }}-${{ github.ref }}
@@ -26,66 +23,43 @@ permissions:
   contents: read
 
 jobs:
-  fuzz-regression:
-    name: Fuzz regression (20s/target)
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","builder02","lxc"]') }}
-    timeout-minutes: 30
+  fuzz:
+    name: ${{ inputs.fuzz_seconds > 0 && 'Fuzz' || 'Replay' }}
+    runs-on: ${{ fromJSON(!github.event.pull_request.head.repo.fork && vars.POOL || '["ubuntu-latest"]') }}
+    timeout-minutes: 330
     steps:
-      - name: Checkout module
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
 
-      - name: Install clang + libFuzzer
+      - name: Install clang
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install -y clang
 
-      - name: Build fuzz targets
-        run: bash ci/fuzz/build.sh "$GITHUB_WORKSPACE/ci/fuzz"
+      - name: Build
+        run: ci/fuzz/build.sh
 
-      - name: Replay regressions (deterministic)
-        run: |
-          set -euo pipefail
-          cd ci/fuzz
-          for k in html css js json svg xml; do
-            echo "::group::replay_fuzz_strip_${k}"
-            set +e
-            ./"fuzz_strip_${k}" \
-              -runs=0 \
-              -dict="fuzz.dict.${k}" \
-              "corpus_${k}/"
-            rc=$?
-            set -e
-            [ $rc -eq 0 ] || { echo "❌ replay_fuzz_strip_${k} crash (exit $rc)"; exit 1; }
-            echo "::endgroup::"
-            echo "✓ replay_fuzz_strip_${k}: all corpus seeds pass"
-          done
+      - name: Replay and fuzz
+        timeout-minutes: ${{ inputs.fuzz_seconds > 0 && 300 || 10 }}
+        env:
+          FUZZ_SECONDS: ${{ inputs.fuzz_seconds }}
+        run: ci/fuzz/run.sh "$FUZZ_SECONDS"
 
-      - name: Fuzz each target 20s (fresh mutations)
-        run: |
-          set -euo pipefail
-          cd ci/fuzz
-          for k in html css js json svg xml; do
-            echo "::group::fuzz_strip_${k}"
-            set +e
-            ./"fuzz_strip_${k}" \
-              -max_total_time=20 \
-              -dict="fuzz.dict.${k}" \
-              -print_final_stats=1 \
-              -artifact_prefix="crash-${k}-" \
-              "corpus_${k}/"
-            rc=$?
-            set -e
-            [ $rc -eq 0 ] || { echo "❌ fuzz_strip_${k} crash (exit $rc)"; exit 1; }
-            echo "::endgroup::"
-            echo "✓ fuzz_strip_${k}: no crashes in 20s"
-          done
-
-      - name: Upload crash artifacts
+      # The input that crashed is the only way to reproduce it.
+      - name: Upload crashes
         if: failure()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: fuzz-fast-crashes
-          path: ${{ github.workspace }}/ci/fuzz/crash-*
-          retention-days: 14
+          name: fuzz-crashes
+          path: ci/fuzz/crash-*
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload the minimized corpus
+        if: ${{ inputs.fuzz_seconds > 0 }}
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: fuzz-corpus
+          path: ci/fuzz/corpus_*-min
+          retention-days: 30

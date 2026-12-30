@@ -1,14 +1,13 @@
-# Valgrind suppressions for tools/soak.sh.
+# Valgrind suppressions for ci/tools/valgrind-suite.sh.
 #
 # ONLY nginx-core / libc noise belongs here. Never suppress a stack that runs
-# through ngx_http_strip_* (or your renamed module): that is the code the soak
+# through ngx_http_strip_* (or your renamed module): that is the code the run
 # exists to check, and a suppression there turns the whole gate into a no-op
 # that still reports green.
 #
-# Every entry below was derived from an actual `USE_VALGRIND=1 tools/soak.sh`
-# run against nginx 1.31.1 -- not guessed. All are process-lifetime allocations
-# that nginx deliberately never frees: they live until exit, so a leak checker
-# reports them on every clean run. Verify a new one the same way before adding
+# Every entry below was derived from an actual run -- not guessed. All are
+# process-lifetime allocations that nginx deliberately never frees: they live
+# until exit, so a leak checker reports them on every clean run. Verify a new one the same way before adding
 # it: confirm the stack has no module frame, then suppress the narrowest match.
 #
 # Check your work with:  valgrind --suppressions=ci/tools/valgrind.supp ... ; the
@@ -39,11 +38,12 @@
 }
 
 # The worker's connection / read-event / write-event arrays. Allocated once for
-# the lifetime of the worker and intentionally never freed.
+# the lifetime of the worker and intentionally never freed. The event arrays hang
+# off the connection array, so Memcheck calls them indirectly lost.
 {
    nginx-event-core-worker-arrays
    Memcheck:Leak
-   match-leak-kinds: definite,possible
+   match-leak-kinds: definite,indirect,possible
    fun:malloc
    fun:ngx_alloc
    fun:ngx_event_process_init
@@ -70,7 +70,7 @@
    ...
 }
 
-# --- Helgrind (USE_HELGRIND=1) ---------------------------------------------
+# --- Helgrind --------------------------------------------------------------
 # nginx signals the worker via a signal handler / self-pipe; helgrind cannot see
 # the happens-before edge and reports a benign race on the flag.
 {

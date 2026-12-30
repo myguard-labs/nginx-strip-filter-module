@@ -1,13 +1,7 @@
 # ngx_http_strip_filter_module
 
-[![Build&Test](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/build-test.yml/badge.svg)](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/build-test.yml)
-[![Security Scanners](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/security-scanners.yml/badge.svg)](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/security-scanners.yml)
-[![Fuzzing](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/fuzzing.yml/badge.svg)](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/fuzzing.yml)
-[![A/UBSan](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/asan.yml/badge.svg)](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/asan.yml)
-[![CodeQL](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/codeql.yml/badge.svg)](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/codeql.yml)
-[![Valgrind](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/valgrind.yml/badge.svg)](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/valgrind.yml)
+[![CI](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/ci.yml/badge.svg)](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/ci.yml)
 [![CI Deep](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/ci-deep.yml/badge.svg)](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/ci-deep.yml)
-[![Windows build](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/windows-build.yml/badge.svg)](https://github.com/myguard-labs/nginx-strip-filter-module/actions/workflows/windows-build.yml)
 
 A dynamic nginx response-body minifier for HTML, CSS, JavaScript, JSON, SVG,
 and XML. Its default mode favors semantic safety; the smaller byte-level
@@ -117,11 +111,8 @@ The module supports both native Windows nginx toolchains:
 - MinGW-w64 builds a loadable PE DLL with `--add-dynamic-module`; nginx keeps
   the conventional `.so` filename for that DLL.
 
-The hosted Windows gate builds both variants, checks that nginx registered the
-module and its directive, rejects a bogus directive as a negative control, and
-compares raw and filtered in-memory HTML responses. It disables nginx's rewrite
-and gzip modules only to avoid unrelated PCRE and zlib build dependencies; the
-strip filter itself does not require either library.
+The strip filter needs neither PCRE nor zlib, so nginx's rewrite and gzip modules
+can stay disabled in such a build.
 
 ## Testing
 
@@ -192,38 +183,13 @@ and [COVERAGE-HOWTO.md](https://github.com/myguard-labs/nginx-test-harness/blob/
 │   ├── fuzz/                  # libFuzzer targets, one per content type, + seed corpora
 │   ├── linter/                # local lint gate — see ci/linter/README.md
 │   └── tools/                 # ci-build.sh, coverage.sh, sync-stamp.sh, bump scripts, ...
-├── .github/workflows/         # see `## CI` below
-├── .githooks/pre-commit       # tracked git hook — see CONTRIBUTING.md
-└── CI_PERFORMANCE.md          # lane map + measured wall-clock, kept current every CI change
+├── .github/workflows/         # see .github/CI.md
+└── .githooks/pre-commit       # tracked git hook — see CONTRIBUTING.md
 ```
 
 ## CI
 
-For the Linux suite, only `ci.yml` has a `pull_request` trigger. Its PR-time
-workflows are `workflow_call` members it lanes, so a PR asks for one Linux run,
-not many. `windows-build.yml` is a separate GitHub-hosted gate because it needs
-the native Windows toolchains and consumes no self-hosted runner slot.
-`ci/linter/lint-docs-drift.sh` gates that this table and `.github/workflows/`
-never drift apart — see [ci/linter/README.md](ci/linter/README.md).
-
-| Workflow | Trigger | Gates |
-|---|---|---|
-| `ci.yml` | PR (the only Linux `pull_request` entry point) | no gates of its own — lanes and dispatches every Linux PR-time member below |
-| `build-test.yml` | PR (via `ci.yml`) | build, Test::Nginx, ASan+UBSan, `unit-core` job (gcc+clang unit run of `ci/tests/unit/test_scan.c` against `src/strip_core.c` standalone, plus an ASan/UBSan unit run and an informational coverage report), `ci/tools/sync-stamp.sh --check` |
-| `security-scanners.yml` | PR (via `ci.yml`) | flawfinder, clang-tidy, semgrep over the module sources |
-| `fuzzing.yml` | PR (via `ci.yml`) | 20s/target fast fuzz regression across all 6 strip kinds (html/css/js/json/svg/xml) |
-| `asan.yml` | PR (via `ci.yml`) | dedicated ASan+UBSan run of the Test::Nginx suite under a static build |
-| `codeql.yml` | PR (via `ci.yml`) + monthly | CodeQL |
-| `valgrind.yml` | weekly + dispatch (+ `workflow_call`) | Test::Nginx suite once under Valgrind memcheck (lite soak) — **deliberately removed from the PR lane** (was the 769s budget-setter; PR-lane wall-clock went 12m52s → 5m59s); per-PR memory-safety coverage is `asan.yml`. See `memory/labs/nginx-strip-filter-module/skeleton-findings.md` § F-VG. |
-| `ci-deep.yml` | monthly + dispatch | exhaustive dynamic analysis — long fuzz, full memcheck + helgrind soak, Discord failure notify |
-| `bump.yml` | weekly + dispatch | checks nginx.org/angie.software for newer pins, opens a PR against master if anything moved |
-| `windows-build.yml` | PR + push to master + dispatch | native MSVC x64 static build and MinGW-w64 x64 dynamic build; module registration, directive negative control, and live response-filter runtime test |
-
-There is no `lint.yml` in this module yet — the reference skeleton's fuller
-`ci/linter/` (perlcritic, yamllint, zizmor, spelling, its own `lint.yml`
-runner) has not been ported; `security-scanners.yml` and `build-test.yml`
-cover the equivalent tools directly. See "Linting" below for what this repo
-does have.
+What runs on a pull request and what runs monthly: [.github/CI.md](.github/CI.md).
 
 ## Requirements
 

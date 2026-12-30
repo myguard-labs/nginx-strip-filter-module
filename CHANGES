@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Quick pull request checks, the rest in CI Deep (2026-12)
+
+- A pull request runs only quick checks of what it touches, on nginx mainline. The
+  Valgrind, CodeQL, Windows, timed fuzzing and coverage jobs run in CI Deep, monthly or
+  by hand, for one part if wanted. The check `gate` sums up a pull request run. See
+  `.github/CI.md`; `CI_PERFORMANCE.md` and the lane map are gone.
+- Bugfix: the Memcheck and Helgrind jobs could not fail on an error that Valgrind
+  reported, because `valgrind -q` leaves out the line that they searched for.
+- Bugfix: the whitespace check compared a clean checkout with itself.
+- Bugfix: a fuzz target passed NULL to the core when a one-byte input came first.
+
 ### Release hardening: conservative parser semantics and bounded copies (2026-08)
 
 - JavaScript is byte-identical by default; its historical byte scanner now

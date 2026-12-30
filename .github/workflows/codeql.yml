@@ -1,4 +1,4 @@
-# sync-sha: e5e3693472ebb9b35c0c8218f6a246ab8abd174da625a9c909434f141bb8b1a1
+# sync-sha: 5d36fb4c478b62ba266626ed224c0215d612a70f6d11c913390950ccb89b2511
 name: CodeQL
 
 # The module's own sources only. For C, CodeQL analyses whatever the traced build
@@ -41,7 +41,7 @@ jobs:
             build-essential curl libpcre2-dev zlib1g-dev
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4.37.7
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: c-cpp
           queries: security-extended
@@ -52,7 +52,7 @@ jobs:
         run: NO_CACHE=1 bash ci/tools/ci-build.sh nginx "$NGINX_VERSION" module
 
       - name: Analyze
-        uses: github/codeql-action/analyze@ff2f1c621b7f889edc0d3c761ac2e6a3f8cdb0dd # v4.37.7
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:c-cpp
 
